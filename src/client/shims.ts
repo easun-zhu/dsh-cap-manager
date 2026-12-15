@@ -7,14 +7,18 @@
 
 import type {
   BackupEntry, CapabilityListResult, CcInstallResult, CcPluginsListResult, ChangeOutcome, ClearTrashResult, ExportMcpResult,
-  ImportPreview, ImportSkillsRequest, ImportSkillsResult, ListRequest, McpRowRequest, ProjectInfo, ReadSkillResult,
-  SetActiveProjectRequest, SkillBundle, TestMcpRequest, TestMcpResult, TrashEntry, WriteMcpRequest, WriteSkillRequest,
+  ImportPreview, ImportSkillsRequest, ImportSkillsResult, ImportUnmanagedResult, ListRequest, McpRowRequest, ProjectInfo,
+  ReadSkillResult, RevealMcpDirRequest, RevealSkillDirRequest, RevealedDirResult, SetActiveProjectRequest, SkillBundle, TestMcpRequest, TestMcpResult, TrashEntry, UnmanagedMcp, WriteMcpRequest, WriteSkillRequest,
 } from '../types.ts'
 
 /** Locale translate function bound to one namespace. */
 export interface Translate {
   (key: string, params?: Record<string, unknown>): string
 }
+
+/** The package version, injected by scripts/build-client.mjs; `dev` under tests and typecheck. */
+declare const __CAP_VERSION__: string | undefined
+export const CAP_VERSION: string = typeof __CAP_VERSION__ === 'string' ? __CAP_VERSION__ : 'dev'
 
 /** Reversible registration handle as yielded inside `slots.inject` callbacks. */
 export interface Disposable {
@@ -68,6 +72,16 @@ export interface CapabilityManagerRemote {
   updateCcPlugin(request: { name: string }): Promise<RemoteResultLike<CcInstallResult & { upToDate: boolean }>>
   uninstallCcPlugin(request: { name: string }): Promise<RemoteResultLike<ChangeOutcome>>
   setCcPluginEnabled(request: { name: string; enabled: boolean }): Promise<RemoteResultLike<ChangeOutcome>>
+  importUnmanagedMcp(request: UnmanagedMcpRequest): Promise<RemoteResultLike<ImportUnmanagedResult>>
+  dismissUnmanagedMcp(request: UnmanagedMcpRequest): Promise<RemoteResultLike<void>>
+  revealMcpDir(request: RevealMcpDirRequest): Promise<RemoteResultLike<RevealedDirResult>>
+  revealSkillDir(request: RevealSkillDirRequest): Promise<RemoteResultLike<RevealedDirResult>>
+}
+
+/** Which unmanaged document an import or dismissal names. */
+export interface UnmanagedMcpRequest {
+  readonly layer: UnmanagedMcp['layer']
+  readonly projectRoot?: string
 }
 
 /** Unwrap one Remote result or throw the wire failure as an Error. */

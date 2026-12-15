@@ -32,11 +32,15 @@ check('github template carries the env expression',
 
 // ---- locale coverage ----
 const missing: string[] = []
-for (const key of ['importFromUrl', 'urlLoad', 'urlHint', 'noMatches']) {
+for (const key of ['importFromUrl', 'urlLoad', 'urlHint', 'noMatches',
+  'unmanagedHint', 'unmanagedImportProfile', 'unmanagedImportProject', 'unmanagedDismiss', 'unmanagedImported', 'unmanagedSkipped', 'unmanagedNothing',
+  'openFolder', 'openConfigFolder', 'openConfigFolderTitle', 'openConfigFolderGlobal', 'openConfigFolderProfile', 'openConfigFolderProject', 'openConfigFolderOpened',
+  'openSkillsFolder', 'openSkillsFolderTitle', 'skillsDirProjectDsh', 'skillsDirProjectAgents', 'skillsDirUserDsh', 'skillsDirUserAgents', 'openSkillsFolderOpened',
+  'statusReconnecting', 'statusAuthorization', 'statusCredentials']) {
   if (typeof zh[key] !== 'string') missing.push(`zh:${key}`)
   if (typeof en[key] !== 'string') missing.push(`en:${key}`)
 }
-check('URL import + empty-state keys exist in zh+en', missing.length === 0, missing)
+check('URL import + empty-state + unmanaged-MCP keys exist in zh+en', missing.length === 0, missing)
 
 // ---- market index (real format-1 validator) ----
 const root = dirname(fileURLToPath(import.meta.url))

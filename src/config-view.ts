@@ -70,6 +70,16 @@ export function configText(config: unknown, key: string): string | undefined {
  * values keep whatever the existing raw config holds (including `!!js`
  * markers), and everything else copies through.
  */
+/**
+ * Config keys this editor owns. On a same-transport save every other key of
+ * the existing row is carried over untouched — the connectors manager's
+ * `oauth`, mcp-client's `reconnect` / `toolLoading` / timeouts — because a
+ * round trip through the editor must not strip what another writer set.
+ */
+const EDITOR_KEYS: ReadonlySet<string> = new Set([
+  'serverName', 'transport', 'command', 'args', 'cwd', 'env', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError',
+])
+
 export function storedPayload(view: McpConfigView, existingRaw: unknown): Record<string, unknown> {
   const existing = typeof existingRaw === 'object' && existingRaw !== null ? existingRaw as Record<string, unknown> : {}
   const mergedRecord = (incoming: Readonly<Record<string, string | null>> | undefined,
@@ -98,6 +108,13 @@ export function storedPayload(view: McpConfigView, existingRaw: unknown): Record
   }
   if (view.toolCallTimeoutMs !== undefined) payload.toolCallTimeoutMs = view.toolCallTimeoutMs
   if (view.failOnStartupError !== undefined) payload.failOnStartupError = view.failOnStartupError
+  // A transport switch rebuilds from scratch: the two shapes share no key
+  // beyond serverName, and a leftover `oauth` or `command` fails validation.
+  if (existing.transport === view.transport) {
+    for (const [key, value] of Object.entries(existing)) {
+      if (!EDITOR_KEYS.has(key)) payload[key] = value
+    }
+  }
   return payload
 }
 

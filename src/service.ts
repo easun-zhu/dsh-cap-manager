@@ -7,7 +7,7 @@
  * ProjectMounter for projects with live sessions or a pinned panel selection.
  */
 
-import { access, readFile, readdir, stat, unlink } from 'node:fs/promises'
+import { access, mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -16,7 +16,10 @@ import { resolveAgentsHome } from '@deepseek-ai/dsh-home-paths'
 import type { ProfileContext } from '@deepseek-ai/dsh-app-boot'
 import { composedRows, scopeOf } from './scopes.ts'
 import { configText, storedPayload, viewConfig } from './config-view.ts'
+import { canOpenNativePath, openNativePath } from '@deepseek-ai/dsh-native-command'
 import { convertMcpImport, exportMcpEntry } from './import-mcp.ts'
+import { candidateOfLayer, contentKey, readDismissed, unmanagedCandidates, unmanagedHint, withDismissed } from './unmanaged-mcp.ts'
+import { ensureLayerFile } from './layer-files.ts'
 import { collectRowFacts, resolveStatus } from './status-tracker.ts'
 import { PatchFileError, removeRow, setRowEnabled, upsertRow } from './patch-writer.ts'
 import {
@@ -34,16 +37,16 @@ import {
 } from './skills-store.ts'
 import type {
   BackupEntry, CapabilityListResult, CcInstallResult, CcMarketEntryView, CcPluginsListResult, ChangeOutcome, ClearTrashResult,
-  ExportMcpResult, ImportPreview, ImportSkillsRequest, ImportSkillsResult, ListRequest, McpConfigView, McpServerEntry,
-  McpRowRequest, ProjectInfo, ProjectSummary, ReadSkillRequest, ReadSkillResult, RemoveSkillRequest,
-  SetSkillFlagsRequest, SkillBundle, SkillEntry, TestMcpRequest, TestMcpResult, TrashEntry, WriteMcpRequest,
-  WriteSkillRequest,
+  ExportMcpResult, ImportPreview, ImportSkillsRequest, ImportSkillsResult, ImportUnmanagedResult, ListRequest, McpConfigView, McpServerEntry,
+  McpRowRequest, ProjectInfo, ProjectSummary, ReadSkillRequest, ReadSkillResult, RemoveSkillRequest, RevealMcpDirRequest, RevealSkillDirRequest, RevealedDirResult, SetSkillFlagsRequest, SkillBundle, SkillEntry, TestMcpRequest, TestMcpResult, TrashEntry, UnmanagedMcp, WriteMcpRequest,
+  WriteScope, WriteSkillRequest,
 } from './types.ts'
 
 const MCP_CLIENT_MODULE = '@deepseek-ai/dsh-mcp-client'
 const PROFILE_PATCH_FILENAME = 'cordis.patch.yml'
 const SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/
 const HTTP_TIMEOUT_CEILING = 3_600_000
+const DISMISSED_FILENAME = 'dismissed-mcp.json'
 
 /** Structural view of the skill registry service (`ctx.skills`). */
 interface SkillsRegistryLike {
@@ -205,11 +208,14 @@ export class CapabilityManagerService extends TypertRemoteService {
       })
     }
 
+    const skills = await this.listSkills(projectRoot)
+    const unmanagedMcp = await this.unmanagedMcp(projectRoot, new Set(mcp.map(row => row.serverName)))
     return {
       profileName: this.profile.dir.split(/[\\/]/).filter(Boolean).pop() ?? '',
       mcp,
-      skills: await this.listSkills(projectRoot),
+      skills,
       ...(project !== undefined ? { project } : {}),
+      ...(unmanagedMcp.length > 0 ? { unmanagedMcp } : {}),
     }
   }
 
@@ -467,6 +473,112 @@ export class CapabilityManagerService extends TypertRemoteService {
       throw new RemoteError('cap/not-found', `MCP server ${only} is not present in the exportable layers`, {})
     }
     return { json: `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`, skipped }
+  }
+
+  // ---- unmanaged mcpServers documents (DESIGN.md §7): $DSH_HOME/mcp.json, <root>/.mcp.json ----
+
+  /** Import every server of one unmanaged document into the profile (home) or project (project) layer. */
+  @Remote
+  async importUnmanagedMcp(request: { layer: UnmanagedMcp['layer']; projectRoot?: string }): Promise<ImportUnmanagedResult> {
+    const root = request.layer === 'project' ? await this.projectRootOf(request) : undefined
+    const candidate = candidateOfLayer(unmanagedCandidates(this.profile.home, root), request.layer)
+    const file = candidate?.file ?? join(this.profile.home, 'mcp.json')
+    const text = await readFile(file, 'utf8').catch(() => undefined)
+    if (candidate === undefined || text === undefined) {
+      throw new RemoteError('cap/not-found', `no ${basename(file)} to import`, {})
+    }
+    let preview: ImportPreview
+    try {
+      preview = convertMcpImport(text)
+    } catch (error) {
+      throw new RemoteError('cap/yaml-invalid', error instanceof Error ? error.message : String(error), {})
+    }
+    const scope: WriteScope = request.layer === 'project' ? 'project' : 'profile'
+    const imported: string[] = []
+    const skipped: { serverName: string; reason: string }[] = []
+    for (const error of preview.errors) {
+      const colon = error.indexOf(':')
+      skipped.push({ serverName: colon < 0 ? error : error.slice(0, colon), reason: colon < 0 ? 'not convertible' : error.slice(colon + 1).trim() })
+    }
+    for (const entry of preview.entries) {
+      try {
+        await this.writeMcp({ scope, config: entry.config, enabled: true, ...(root !== undefined ? { projectRoot: root } : {}) })
+        imported.push(entry.config.serverName)
+      } catch (error) {
+        skipped.push({ serverName: entry.config.serverName, reason: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    // Whatever landed is a row now; the next list judges the remainder afresh.
+    if (imported.length > 0) await this.writeDismissed(withDismissed(await this.readDismissed(), file, undefined))
+    return { imported, skipped }
+  }
+
+  /** Hide one unmanaged document until its content changes. */
+  @Remote
+  async dismissUnmanagedMcp(request: { layer: UnmanagedMcp['layer']; projectRoot?: string }): Promise<void> {
+    const root = request.layer === 'project' ? await this.projectRootOf(request) : undefined
+    const candidate = candidateOfLayer(unmanagedCandidates(this.profile.home, root), request.layer)
+    const file = candidate?.file ?? join(this.profile.home, 'mcp.json')
+    const text = await readFile(file, 'utf8').catch(() => undefined)
+    if (candidate === undefined || text === undefined) {
+      throw new RemoteError('cap/not-found', `no ${basename(file)} to dismiss`, {})
+    }
+    await this.writeDismissed(withDismissed(await this.readDismissed(), file, contentKey(text)))
+  }
+
+  /** Hints for the selected layers: documents holding servers no mounted row owns and not dismissed. */
+  private async unmanagedMcp(projectRoot: string | undefined, owned: ReadonlySet<string>): Promise<readonly UnmanagedMcp[]> {
+    const taken = new Set(owned)
+    const dismissed = await this.readDismissed()
+    const hints: UnmanagedMcp[] = []
+    for (const candidate of unmanagedCandidates(this.profile.home, projectRoot)) {
+      const text = await readFile(candidate.file, 'utf8').catch(() => undefined)
+      if (text === undefined) continue
+      const hint = unmanagedHint(candidate, text, taken, dismissed)
+      if (hint === undefined) continue
+      hints.push(hint)
+      for (const name of hint.serverNames) taken.add(name)
+    }
+    return hints
+  }
+
+  private dismissedFile(): string {
+    return join(this.profile.home, 'cap-manager', DISMISSED_FILENAME)
+  }
+
+  private async readDismissed(): Promise<Readonly<Record<string, string>>> {
+    return readDismissed(await readFile(this.dismissedFile(), 'utf8').catch(() => undefined))
+  }
+
+  private async writeDismissed(record: Readonly<Record<string, string>>): Promise<void> {
+    const file = this.dismissedFile()
+    await mkdir(dirname(file), { recursive: true })
+    await writeFileAtomic(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+  }
+
+  // ---- hand editing: open the layer file, reveal a skill's folder (DESIGN.md §4/§5.3) ----
+
+  /** Open the directory holding one file-backed MCP layer's config in the file manager; the layer file is scaffolded when absent so it is there to see. */
+  @Remote
+  async revealMcpDir(request: RevealMcpDirRequest, signal: AbortSignal): Promise<RevealedDirResult> {
+    if (!canOpenNativePath()) throw new RemoteError('cap/unsupported', 'this Host cannot reveal files in a file manager', {})
+    const file = request.scope === 'project' ? projectMcpPath(await this.projectRootOf(request)) : this.patchFileOf(request.scope)
+    await ensureLayerFile(file, request.scope)
+    return revealDir(dirname(file), signal)
+  }
+
+  /** Open one skills root in the file manager (an absent root is created first). */
+  @Remote
+  async revealSkillDir(request: RevealSkillDirRequest, signal: AbortSignal): Promise<RevealedDirResult> {
+    if (!canOpenNativePath()) throw new RemoteError('cap/unsupported', 'this Host cannot reveal files in a file manager', {})
+    const homes = await this.skillHomesOf(request)
+    if ((request.scopeDir === 'project-dsh' || request.scopeDir === 'project-agents') && homes.projectRoot === undefined) {
+      throw new RemoteError('cap/not-found', 'no project is selected', {})
+    }
+    const dir = skillRootPath(request.scopeDir, homes)
+    // An empty root is harmless and lets the user drop skills straight into the opened folder.
+    await mkdir(dir, { recursive: true })
+    return revealDir(dir, signal)
   }
 
   /** Import skills from an extracted archive/folder listing into one bucket. */
@@ -909,6 +1021,17 @@ function summaryOf(view: McpConfigView | undefined): string {
 }
 
 /** Display title of one project root (final path segment). */
+/** Open a directory in the file manager, as a double-click would (not a reveal-in-parent); a hand-off the desktop refuses is reported as `cap/unsupported`. */
+async function revealDir(dir: string, signal: AbortSignal): Promise<RevealedDirResult> {
+  try {
+    await openNativePath(dir, signal)
+  } catch (error) {
+    if (signal.aborted) return { dir }
+    throw new RemoteError('cap/unsupported', `opening ${basename(dir)} failed: ${error instanceof Error ? error.message : String(error)}`, {})
+  }
+  return { dir }
+}
+
 function projectTitle(root: string): string {
   const segment = root.split(/[\\/]/).filter(Boolean).pop()
   return segment === undefined || segment === '' ? root : segment

@@ -14,9 +14,9 @@ import { dirname, join } from 'node:path'
 import { realpath } from 'node:fs/promises'
 import chokidar from 'chokidar'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
-import type { Context, Fiber } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import { projectMcpPath, readProjectMcp, type ProjectServerEntry } from './project-config.ts'
-import { collectToolCounts, fiberFacts, resolveStatus, type FiberLike } from './status-tracker.ts'
+import { ServerMounts, collectToolCounts, resolveStatus, rowError, type ServerMount } from './status-tracker.ts'
 import type { McpStatus } from './types.ts'
 
 /** Structural view of one live Session (`ctx.sessions`). */
@@ -30,9 +30,9 @@ interface SessionsLike {
   list(): readonly SessionLike[]
 }
 
-/** One mounted server fiber and the config fingerprint it was mounted from. */
+/** One mounted server and the config fingerprint it was mounted from. */
 interface Mounted {
-  readonly fiber: Fiber
+  readonly mount: ServerMount
   readonly configKey: string
 }
 
@@ -73,11 +73,15 @@ export class ProjectMounter {
   private readonly sessionRoots = new Map<string, string>()
   private lockedRoot: string | undefined
   private disposed = false
+  /** Servers mount through the 0.3.0 host when available, so their connection status is observable. */
+  private readonly mounter: ServerMounts
 
   constructor(
     private readonly ctx: Context,
     private readonly reservedServerNames: () => ReadonlySet<string>,
-  ) {}
+  ) {
+    this.mounter = new ServerMounts(ctx, McpClient)
+  }
 
   /** Index live sessions and follow session starts and ends from here on. */
   start(): void {
@@ -147,12 +151,12 @@ export class ProjectMounter {
         continue
       }
       const mounted = state.mounted.get(server.serverName)
-      const error = state.errors.get(server.serverName) ?? server.evalError
-      const facts = mounted === undefined
-        ? undefined
-        : fiberFacts(mounted.fiber as unknown as FiberLike, counts?.get(server.serverName))
+      const facts = mounted === undefined ? undefined : mounted.mount.facts(counts?.get(server.serverName))
+      // A config or template error is decisive; a live connection error (reconnect, 401, …) rides along as the row's diagnostic.
+      const configError = state.errors.get(server.serverName) ?? server.evalError
+      const error = configError ?? rowError(facts)
       status.set(server.serverName, {
-        status: error !== undefined ? 'failed' : resolveStatus(true, facts),
+        status: configError !== undefined ? 'failed' : resolveStatus(true, facts),
         toolCount: facts?.toolCount,
         error,
       })
@@ -207,7 +211,7 @@ export class ProjectMounter {
     this.roots.delete(root)
     await state.refreshTail
     await state.watcher?.close().catch(() => undefined)
-    await Promise.allSettled([...state.mounted.values()].map(entry => entry.fiber.dispose()))
+    await Promise.allSettled([...state.mounted.values()].map(entry => entry.mount.dispose()))
     state.mounted.clear()
     state.errors.clear()
   }
@@ -243,15 +247,15 @@ export class ProjectMounter {
       const next = desired.get(name)
       if (next === undefined || next.key !== entry.configKey) {
         state.mounted.delete(name)
-        await entry.fiber.dispose().catch(() => undefined)
+        await entry.mount.dispose().catch(() => undefined)
       }
     }
     for (const [name, entry] of desired) {
       if (state.mounted.has(name)) continue
       try {
         const config = McpClient.Config(entry.plain as Parameters<typeof McpClient.Config>[0])
-        const fiber = this.ctx.plugin(McpClient, config)
-        state.mounted.set(name, { fiber, configKey: entry.key })
+        const mount = this.mounter.mount(config, () => undefined, () => undefined)
+        state.mounted.set(name, { mount, configKey: entry.key })
       } catch (error) {
         state.errors.set(name, `invalid config: ${error instanceof Error ? error.message : String(error)}`)
         this.ctx.logger.warn(`cap-manager: mounting project server ${name} failed: ${String(error)}`)

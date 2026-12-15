@@ -6,7 +6,7 @@
 一个面板统一管理 MCP 服务、技能与 Claude Code 插件。**
 
 [![npm](https://img.shields.io/npm/v/dsh-cap-manager?logo=npm&color=cb3837)](https://www.npmjs.com/package/dsh-cap-manager)
-![version](https://img.shields.io/badge/version-1.2.0-4D6BFE)
+![version](https://img.shields.io/badge/version-1.3.0-4D6BFE)
 ![dsh](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D%200.2.1--rc.2-4D6BFE)
 ![market](https://img.shields.io/badge/claude--plugins--official-315%2B-8A5BE8)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -29,8 +29,10 @@ Web UI 侧边栏增加 **MCP 与技能** 面板：
   市场（315+ 个插件）：安装、更新、卸载、开关。插件技能经原生 skill provider 实时
   供给；manifest 里的 `mcpServers` 挂载为实时 MCP 连接。
 
-完整设计与兼容性说明见 [DESIGN.md](./DESIGN.md)。当前版本：**v1.2.0**
-（MCP 页新增只读的 Claude Code 插件服务分组）。
+完整设计与兼容性说明见 [DESIGN.md](./DESIGN.md)。当前版本：**v1.3.0**
+（Claude Code 插件的 `.mcp.json` 服务器现在会被挂载，带/不带 `mcpServers` 包裹两种布局均支持，已安装的自动修复；
+工具计数适配 dsh 0.3.0-rc 改名后的枚举 API；保存行时保留 connectors 管理器写入的字段（`oauth`、`reconnect`…）；
+dsh 从不读取的 `~/.dsh/mcp.json` 与项目 `.mcp.json` 会被提示并可一键导入）。
 
 ## 🖼️ 截图
 
@@ -69,15 +71,15 @@ dsh plugin --profile web add dsh-cap-manager
 ```
 
 > 若 pnpm 的发布冷却期拒绝解析刚发的版本，可显式固定版本：
-> `dsh plugin --profile web add dsh-cap-manager@1.2.0`。
+> `dsh plugin --profile web add dsh-cap-manager@1.3.0`。
 
 或安装 Release tarball（效果相同，不依赖 npm）：
 
 ```sh
 # 浏览器 Web UI
-dsh plugin --profile web add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.2.0/dsh-cap-manager-1.2.0.tgz
+dsh plugin --profile web add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.3.0/dsh-cap-manager-1.3.0.tgz
 # 桌面客户端
-dsh plugin --profile desktop add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.2.0/dsh-cap-manager-1.2.0.tgz
+dsh plugin --profile desktop add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.3.0/dsh-cap-manager-1.3.0.tgz
 ```
 
 `web` / `desktop` 换成你自己的 profile 名即可；重启 dsh，然后在左侧边栏打开

@@ -7,8 +7,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  CapabilityListResult, ImportSkillsRequest, ListRequest, McpConfigView, TestMcpRequest, TestMcpResult,
-  WriteScope,
+  CapabilityListResult, ImportSkillsRequest, ImportUnmanagedResult, ListRequest, McpConfigView, RevealedDirResult, TestMcpRequest, TestMcpResult,
+  UnmanagedMcp, WriteScope,
 } from '../types.ts'
 import { CapabilitiesPage, type CapabilitiesActions, type CapabilitiesLoadOutcome } from './CapabilitiesPage.tsx'
 import { decodeUtf8, downloadBytes, downloadText, zipFiles } from './files.ts'
@@ -80,6 +80,10 @@ const contribution: RemoteContribution = {
     descriptor('updateCcPlugin', ['request']),
     descriptor('uninstallCcPlugin', ['request']),
     descriptor('setCcPluginEnabled', ['request']),
+    descriptor('importUnmanagedMcp', ['request']),
+    descriptor('dismissUnmanagedMcp', ['request']),
+    descriptor('revealMcpDir', ['request']),
+    descriptor('revealSkillDir', ['request']),
   ],
 }
 
@@ -230,6 +234,25 @@ export async function apply(ctx: Context): Promise<void> {
       setCcPluginEnabled: async (name, enabled) => {
         const result = await api.setCcPluginEnabled({ name, enabled })
         return result.ok ? result.value : Promise.reject(new Error(message(result.error.code, result.error.message)))
+      },
+      importUnmanagedMcp: async (layer: UnmanagedMcp['layer'], projectRoot?: string) => {
+        const result = await api.importUnmanagedMcp({ layer, ...(projectRoot !== undefined ? { projectRoot } : {}) })
+        if (result.ok) return result.value satisfies ImportUnmanagedResult
+        throw new Error(message(result.error.code, result.error.message))
+      },
+      dismissUnmanagedMcp: async (layer: UnmanagedMcp['layer'], projectRoot?: string) => {
+        const result = await api.dismissUnmanagedMcp({ layer, ...(projectRoot !== undefined ? { projectRoot } : {}) })
+        if (!result.ok) throw new Error(message(result.error.code, result.error.message))
+      },
+      revealMcpDir: async (scope, projectRoot) => {
+        const result = await api.revealMcpDir({ scope, ...(projectRoot !== undefined ? { projectRoot } : {}) })
+        if (result.ok) return result.value satisfies RevealedDirResult
+        throw new Error(message(result.error.code, result.error.message))
+      },
+      revealSkillDir: async (scopeDir, projectRoot) => {
+        const result = await api.revealSkillDir({ scopeDir, ...(projectRoot !== undefined ? { projectRoot } : {}) })
+        if (result.ok) return result.value satisfies RevealedDirResult
+        throw new Error(message(result.error.code, result.error.message))
       },
     }
 

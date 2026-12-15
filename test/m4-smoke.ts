@@ -8,6 +8,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { convertMcpImport, exportMcpEntry } from '../src/import-mcp.ts'
 import { clearTrashItems, importSkillFiles, listTrashItems, readSkillBundle, removeSkillToTrash } from '../src/skills-store.ts'
+import { upsertRow } from '../src/patch-writer.ts'
+import { readProjectMcp } from '../src/project-config.ts'
+import { ensureLayerFile } from '../src/layer-files.ts'
+import { isSeq, parseDocument } from 'yaml'
+import {
+  candidateOfLayer, contentKey, importableServerNames, readDismissed, unmanagedCandidates, unmanagedHint, withDismissed,
+  type UnmanagedCandidate,
+} from '../src/unmanaged-mcp.ts'
 
 let failures = 0
 function check(label: string, condition: boolean, detail?: unknown): void {
@@ -115,6 +123,74 @@ check('clearTrashItems removes all and reports the count', await clearTrashItems
 check('trash empty after clear', (await listTrashItems(trashBase)).length === 0)
 check('clearing an empty trash reports zero', await clearTrashItems(trashBase) === 0)
 await rm(root, { recursive: true, force: true })
+
+// ---- unmanaged mcpServers documents: what surfaces, what a dismissal hides ----
+{
+  const home = join(tmpdir(), 'unmanaged-home')
+  const projectRoot = join(tmpdir(), 'unmanaged-project')
+  const candidates = unmanagedCandidates(home, projectRoot)
+  check('candidates are the home mcp.json and the selected project\'s .mcp.json',
+    candidates.length === 2 && candidates[0]?.layer === 'home' && candidates[0]?.file === join(home, 'mcp.json')
+      && candidates[1]?.layer === 'project' && candidates[1]?.file === join(projectRoot, '.mcp.json'), candidates)
+  check('no project selected → home candidate only', unmanagedCandidates(home, undefined).length === 1)
+  check('candidateOfLayer picks by layer', candidateOfLayer(candidates, 'project')?.file === join(projectRoot, '.mcp.json') && candidateOfLayer(candidates, 'home')?.layer === 'home')
+
+  // The shape a Claude Code user leaves behind: a wrapped map, here with a bare-form twin to prove both parse.
+  const doc = JSON.stringify({ mcpServers: {
+    officecli: { command: 'officecli', args: ['mcp'] },
+    playwright: { command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+    ctx7: { type: 'http', url: 'https://mcp.example.com/mcp' },
+    broken: 'not-an-object',
+  } })
+  check('importable names follow the converter and skip broken entries',
+    importableServerNames(doc).join() === 'officecli,playwright,ctx7', importableServerNames(doc))
+  check('bare server maps parse too', importableServerNames(JSON.stringify({ pw: { command: 'npx' } })).join() === 'pw')
+  check('an unparseable document reads as empty', importableServerNames('{ nope').length === 0)
+
+  const taken = new Set(['playwright'])
+  const hint = unmanagedHint(candidates[0] as UnmanagedCandidate, doc, taken, {})
+  check('hint lists only servers no mounted row owns',
+    hint?.layer === 'home' && hint.serverNames.join() === 'officecli,ctx7', hint)
+  check('fully-owned document surfaces nothing', unmanagedHint(candidates[0] as UnmanagedCandidate, doc, new Set(['officecli', 'playwright', 'ctx7']), {}) === undefined)
+
+  const key = contentKey(doc)
+  const dismissed = withDismissed({}, candidates[0]!.file, key)
+  check('a dismissal keyed on the exact content hides the hint',
+    dismissed[candidates[0]!.file] === key && unmanagedHint(candidates[0] as UnmanagedCandidate, doc, taken, dismissed) === undefined)
+  check('an edited document surfaces again',
+    unmanagedHint(candidates[0] as UnmanagedCandidate, `${doc}\n`, taken, dismissed)?.serverNames.join() === 'officecli,ctx7')
+  check('withDismissed drops the entry on undefined and keeps others',
+    Object.keys(withDismissed({ '/a': '1', '/b': '2' }, '/a', undefined)).join() === '/b'
+      && withDismissed({ '/a': '1' }, '/b', 'x')['/b'] === 'x' && withDismissed({ '/a': '1' }, '/a', 'x')['/a'] === 'x')
+  check('readDismissed tolerates junk', Object.keys(readDismissed('nope')).length === 0 && Object.keys(readDismissed('[1]')).length === 0
+    && readDismissed('{"/a":"1","/b":3}')['/a'] === '1' && readDismissed(undefined)['/a'] === undefined)
+}
+
+// ---- hand editing: the layer files open on a valid document even when never written ----
+{
+  const root = await mkdtemp(join(tmpdir(), 'cap-layers-'))
+  const patch = join(root, 'cordis.patch.yml')
+  check('an absent patch file is created with the scaffold once, then left alone',
+    await ensureLayerFile(patch, 'profile') === 'created' && await ensureLayerFile(patch, 'profile') === 'present')
+  const scaffold = parseDocument(await readFile(patch, 'utf8'))
+  check('the patch scaffold parses as the sequence the writer requires, header comment included',
+    scaffold.errors.length === 0 && isSeq(scaffold.contents) && String(scaffold).startsWith('# dsh loader patch'))
+  const written = await upsertRow(patch, { id: 'mcp-a', name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'a', transport: 'stdio', command: 'npx' } }, undefined)
+  const after = parseDocument(await readFile(patch, 'utf8'))
+  check('the writer appends to the scaffolded file and keeps the explanatory header',
+    written && after.errors.length === 0 && String(after).startsWith('# dsh loader patch') && String(after).includes('serverName: a'))
+
+  const project = join(root, 'project')
+  const projectFile = join(project, '.dsh', 'mcp.yml')
+  check('the project scaffold creates the .dsh directory', await ensureLayerFile(projectFile, 'project') === 'created')
+  const state = await readProjectMcp(project)
+  check('the project scaffold reads as an empty, error-free server list', state.error === undefined && state.servers.length === 0, state)
+  await writeFile(join(root, 'bad.yml'), 'not: [valid')
+  check('an existing layer file is never replaced by the scaffold, damaged or not',
+    await ensureLayerFile(join(root, 'bad.yml'), 'profile') === 'present'
+    && (await readFile(join(root, 'bad.yml'), 'utf8')) === 'not: [valid')
+  await rm(root, { recursive: true, force: true })
+}
 
 if (failures > 0) {
   console.log(`\n${failures} check(s) FAILED`)

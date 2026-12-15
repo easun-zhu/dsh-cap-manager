@@ -24,6 +24,12 @@ const CSS = `
 .cap-project-select select { height: 30px; padding: 0 8px; border-radius: var(--dsw-radius-md); border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-2); color: inherit; font: inherit; max-width: 220px; cursor: pointer; }
 .cap-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .cap-spacer { flex: 1; }
+.cap-open-file { position: relative; display: inline-flex; }
+.cap-open-file > .cap-button { height: 30px; }
+.cap-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 240px; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-2); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.cap-menuItem { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 7px 10px; border-radius: var(--dsw-radius-sm); cursor: pointer; white-space: nowrap; }
+.cap-menuItem:hover, .cap-menuItem:focus-visible { background: var(--dsw-alias-bg-layer-3); outline: none; }
+.cap-version { margin-left: auto; font-size: 11px; color: var(--dsw-alias-label-tertiary); user-select: none; align-self: center; }
 .cap-button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border: 1px solid transparent; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; text-decoration: none; }
 .cap-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .cap-button:active { background: var(--dsw-alias-interactive-bg-active); }
@@ -37,6 +43,9 @@ const CSS = `
 .cap-notice::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; align-self: center; background: var(--dsw-alias-state-business-primary); }
 .cap-notice-error { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
 .cap-notice-error::before { background: var(--dsw-alias-state-error-primary); }
+.cap-notice-unmanaged { flex-wrap: wrap; align-items: center; }
+.cap-notice-unmanaged > span:first-child { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.cap-notice-actions { display: flex; gap: 6px; margin-left: auto; }
 .cap-body { flex: 1; overflow-y: auto; padding: 0 16px 20px; }
 .cap-group { margin: 0 0 18px; }
 .cap-group-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-secondary); padding: 10px 2px 8px; margin: 0; }
@@ -46,7 +55,8 @@ const CSS = `
 .cap-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--cap-status-color); opacity: .9; }
 .cap-card:hover { border-color: var(--dsw-alias-border-l3); box-shadow: 0 2px 10px rgba(9,14,30,.08); }
 .cap-card[data-cap-status="connected"] { --cap-status-color: var(--dsw-alias-state-success-primary); }
-.cap-card[data-cap-status="connecting"] { --cap-status-color: var(--dsw-alias-state-warn-primary); }
+.cap-card[data-cap-status="connecting"], .cap-card[data-cap-status="reconnecting"] { --cap-status-color: var(--dsw-alias-state-warn-primary); }
+.cap-card[data-cap-status="authorization"], .cap-card[data-cap-status="credentials"] { --cap-status-color: var(--dsw-alias-state-warn-primary); }
 .cap-card[data-cap-status="failed"] { --cap-status-color: var(--dsw-alias-state-error-primary); }
 .cap-card[data-cap-status="stopped"], .cap-card[data-cap-status="disabled"] { --cap-status-color: var(--dsw-alias-border-l4); }
 .cap-card[data-cap-status="stopped"] .cap-cardTitle, .cap-card[data-cap-status="disabled"] .cap-cardTitle { color: var(--dsw-alias-label-secondary); font-weight: 500; }

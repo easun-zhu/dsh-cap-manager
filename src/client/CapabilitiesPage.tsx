@@ -6,13 +6,13 @@
  * through `capabilityManager` and refreshes the list after the Host settles.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Switch, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   BackupEntry, CapabilityListResult, CcInstallResult, CcPluginsListResult, ChangeOutcome, ExportMcpResult,
-  ImportPreview, ImportSkillsRequest, ImportSkillsResult, McpConfigView, McpServerEntry, ProjectInfo,
-  ReadSkillResult, SkillEntry, TrashEntry, WriteSkillRequest, WriteScope,
+  ImportPreview, ImportSkillsRequest, ImportSkillsResult, ImportUnmanagedResult, McpConfigView, McpServerEntry, ProjectInfo,
+  ReadSkillResult, SkillEntry, TrashEntry, UnmanagedMcp, WriteSkillRequest, WriteScope, RevealedDirResult,
 } from '../types.ts'
 import { ImportWizard } from './ImportWizard.tsx'
 import { McpEditor } from './McpEditor.tsx'
@@ -22,7 +22,7 @@ import { TrashPanel } from './TrashPanel.tsx'
 import { CcPluginsPanel } from './CcPluginsPanel.tsx'
 import { downloadText } from './files.ts'
 import { injectStyles } from './styles.ts'
-import type { Translate } from './shims.ts'
+import { CAP_VERSION, type Translate } from './shims.ts'
 
 export type CapabilitiesLoadOutcome = {
   readonly kind: 'loaded'
@@ -31,6 +31,12 @@ export type CapabilitiesLoadOutcome = {
   readonly kind: 'error'
   readonly message: string
 }
+
+/** The MCP layers whose servers live in one editable file. */
+type FileScope = 'global' | 'profile' | 'project'
+
+/** The four skills roots (same names as `WriteSkillRequest.scopeDir`). */
+type SkillDir = 'project-dsh' | 'project-agents' | 'user-dsh' | 'user-agents'
 
 export interface CapabilitiesActions {
   listProjects(): Promise<readonly ProjectInfo[]>
@@ -66,6 +72,14 @@ export interface CapabilitiesActions {
   updateCcPlugin(name: string): Promise<CcInstallResult & { upToDate: boolean }>
   uninstallCcPlugin(name: string): Promise<ChangeOutcome>
   setCcPluginEnabled(name: string, enabled: boolean): Promise<ChangeOutcome>
+  /** Import every still-unowned server of one unmanaged mcpServers document (home → profile, project → project). */
+  importUnmanagedMcp(layer: UnmanagedMcp['layer'], projectRoot?: string): Promise<ImportUnmanagedResult>
+  /** Hide one unmanaged document until its content changes. */
+  dismissUnmanagedMcp(layer: UnmanagedMcp['layer'], projectRoot?: string): Promise<void>
+  /** Show the directory holding one file-backed MCP scope's config in the file manager. */
+  revealMcpDir(scope: FileScope, projectRoot?: string): Promise<RevealedDirResult>
+  /** Show one skills root in the file manager (created when absent). */
+  revealSkillDir(scopeDir: SkillDir, projectRoot?: string): Promise<RevealedDirResult>
 }
 
 export interface TestOutcome {
@@ -124,6 +138,23 @@ export function CapabilitiesPage({ t, load, actions }: CapabilitiesPageProps): R
   }, [load, root])
 
   useEffect(() => { refresh() }, [refresh])
+
+  /** Re-read without the loading phase, to follow rows whose connection is still in flight. */
+  const refetch = useCallback(() => {
+    void load(root === undefined ? undefined : { projectRoot: root }).then(outcome => {
+      if (outcome.kind !== 'loaded') return
+      setState(previous => previous.phase === 'loaded' ? { phase: 'loaded', value: outcome.value } : previous)
+    }, () => undefined)
+  }, [load, root])
+
+  // A connection that fails retries with backoff (up to 30 s between attempts) before it gives up,
+  // so while any row is connecting or reconnecting the list is re-read until it settles.
+  useEffect(() => {
+    if (state.phase !== 'loaded') return
+    if (!state.value.mcp.some(row => row.status === 'connecting' || row.status === 'reconnecting')) return
+    const timer = setTimeout(() => { refetch() }, 2500)
+    return () => { clearTimeout(timer) }
+  }, [state, refetch])
 
   // One-shot project inventory; the most recently used project preselects itself.
   useEffect(() => {
@@ -191,6 +222,56 @@ export function CapabilitiesPage({ t, load, actions }: CapabilitiesPageProps): R
   const project = state.phase === 'loaded' ? state.value.project : undefined
   const projectRoot = project?.root
   const projectTitle = project?.title ?? ''
+  const unmanaged = state.phase === 'loaded' ? state.value.unmanagedMcp ?? [] : []
+
+  /** Import one unmanaged document's servers, toast what landed and what did not, refresh as rows mount. */
+  const importUnmanaged = useCallback(async (hint: UnmanagedMcp): Promise<void> => {
+    try {
+      const result = await actions.importUnmanagedMcp(hint.layer, hint.layer === 'project' ? projectRoot : undefined)
+      const parts: string[] = []
+      if (result.imported.length > 0) parts.push(t('unmanagedImported', { count: String(result.imported.length), names: result.imported.join(', ') }))
+      for (const skip of result.skipped) parts.push(t('unmanagedSkipped', { name: skip.serverName, reason: skip.reason }))
+      sideNotice(parts.join(' · ') || t('unmanagedNothing'))
+    } catch (error) {
+      setNotice(`${t('actionFailed')}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }, [actions, projectRoot, sideNotice, t])
+
+  const dismissUnmanaged = useCallback(async (hint: UnmanagedMcp): Promise<void> => {
+    try {
+      await actions.dismissUnmanagedMcp(hint.layer, hint.layer === 'project' ? projectRoot : undefined)
+      refresh()
+    } catch (error) {
+      setNotice(`${t('actionFailed')}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }, [actions, projectRoot, refresh])
+
+  /** Which toolbar folder menu is open: the MCP config folders or the skills folders (one toolbar is mounted at a time). */
+  const [dirMenu, setDirMenu] = useState<'mcp' | 'skills' | undefined>(undefined)
+  const dirMenuRef = useRef<HTMLDivElement>(null)
+  // The folder menus close on any press outside them, like a native menu.
+  useEffect(() => {
+    if (!dirMenu) return
+    const close = (event: PointerEvent): void => { if (dirMenuRef.current?.contains(event.target as Node) !== true) setDirMenu(undefined) }
+    document.addEventListener('pointerdown', close)
+    return () => { document.removeEventListener('pointerdown', close) }
+  }, [dirMenu])
+
+  /** Show the directory holding one MCP scope's config in the file manager. */
+  const revealMcpDir = useCallback((scope: FileScope): void => {
+    void actions.revealMcpDir(scope, projectRoot).then(
+      result => { setNotice(t('openConfigFolderOpened', { dir: result.dir })) },
+      (error: unknown) => { setNotice(`${t('actionFailed')}: ${error instanceof Error ? error.message : String(error)}`) },
+    )
+  }, [actions, projectRoot, t])
+
+  /** Show one skills root in the file manager. */
+  const revealSkillDir = useCallback((scopeDir: SkillDir): void => {
+    void actions.revealSkillDir(scopeDir, projectRoot).then(
+      result => { setNotice(t('openSkillsFolderOpened', { dir: result.dir })) },
+      (error: unknown) => { setNotice(`${t('actionFailed')}: ${error instanceof Error ? error.message : String(error)}`) },
+    )
+  }, [actions, projectRoot, t])
 
   if (view.kind === 'edit') {
     return (
@@ -321,18 +402,54 @@ export function CapabilitiesPage({ t, load, actions }: CapabilitiesPageProps): R
         )}
         {tab === 'mcp' ? (
           <>
+            <div className="cap-open-file" ref={dirMenuRef}>
+              <button type="button" className="cap-button" aria-haspopup="menu" aria-expanded={dirMenu === 'mcp'} title={t('openConfigFolderTitle')}
+                onClick={() => { setDirMenu(open => open === 'mcp' ? undefined : 'mcp') }}>▸ {t('openConfigFolder')} ▾</button>
+              {dirMenu === 'mcp' ? (
+                <div className="cap-menu" role="menu">
+                  {([
+                    ...(project !== undefined ? [{ scope: 'project' as const, label: t('openConfigFolderProject', { name: project.title }) }] : []),
+                    { scope: 'global' as const, label: t('openConfigFolderGlobal') },
+                    { scope: 'profile' as const, label: t('openConfigFolderProfile', { name: profileName }) },
+                  ]).map(({ scope, label }) => (
+                    <button key={scope} type="button" role="menuitem" className="cap-menuItem"
+                      onClick={() => { setDirMenu(undefined); revealMcpDir(scope) }}>{label}</button>
+                  ))}
+                </div>
+              ) : undefined}
+            </div>
             <button type="button" className="cap-button cap-primary" onClick={() => { setView({ kind: 'edit', entry: undefined }) }}>+ {t('addServer')}</button>
             <button type="button" className="cap-button" onClick={() => { setView({ kind: 'import' }) }}>⇩ {t('importTitleShort')}</button>
             <button type="button" className="cap-button" onClick={exportAll}>⇧ {t('exportMcpButton')}</button>
           </>
         ) : tab === 'skills' ? (
           <>
+            <div className="cap-open-file" ref={dirMenuRef}>
+              <button type="button" className="cap-button" aria-haspopup="menu" aria-expanded={dirMenu === 'skills'} title={t('openSkillsFolderTitle')}
+                onClick={() => { setDirMenu(open => open === 'skills' ? undefined : 'skills') }}>▸ {t('openSkillsFolder')} ▾</button>
+              {dirMenu === 'skills' ? (
+                <div className="cap-menu" role="menu">
+                  {([
+                    ...(project !== undefined ? [
+                      { dir: 'project-dsh' as const, label: t('skillsDirProjectDsh', { name: project.title }) },
+                      { dir: 'project-agents' as const, label: t('skillsDirProjectAgents', { name: project.title }) },
+                    ] : []),
+                    { dir: 'user-dsh' as const, label: t('skillsDirUserDsh') },
+                    { dir: 'user-agents' as const, label: t('skillsDirUserAgents') },
+                  ]).map(({ dir, label }) => (
+                    <button key={dir} type="button" role="menuitem" className="cap-menuItem"
+                      onClick={() => { setDirMenu(undefined); revealSkillDir(dir) }}>{label}</button>
+                  ))}
+                </div>
+              ) : undefined}
+            </div>
             <button type="button" className="cap-button cap-primary" onClick={() => { setView({ kind: 'skill-edit', entry: undefined }) }}>+ {t('skillAdd')}</button>
             <button type="button" className="cap-button" onClick={() => { setView({ kind: 'skill-import' }) }}>⇩ {t('skillImportTitle')}</button>
           </>
         ) : undefined}
         <button type="button" className="cap-button" onClick={() => { setView({ kind: 'trash' }) }}>♻ {t('trashButton')}</button>
         <button type="button" className="cap-button" onClick={refresh}>{t('refresh')}</button>
+        <span className="cap-version" title="dsh-cap-manager">v{CAP_VERSION}</span>
       </div>
       {notice === undefined ? undefined : <div className="cap-notice" role="status">{notice}</div>}
       {project?.fileError === undefined ? undefined : (
@@ -341,6 +458,17 @@ export function CapabilitiesPage({ t, load, actions }: CapabilitiesPageProps): R
       {project !== undefined && !project.active ? (
         <div className="cap-notice" role="status">{t('projectInactive', { name: project.title })}</div>
       ) : undefined}
+      {tab === 'mcp' ? unmanaged.map(hint => (
+        <div key={hint.file} className="cap-notice cap-notice-unmanaged" role="status">
+          <span>{t('unmanagedHint', { file: hint.file, count: String(hint.serverNames.length), names: hint.serverNames.join(', ') })}</span>
+          <span className="cap-notice-actions">
+            <button type="button" className="cap-button" onClick={() => { void importUnmanaged(hint) }}>
+              ⇩ {t(hint.layer === 'project' ? 'unmanagedImportProject' : 'unmanagedImportProfile')}
+            </button>
+            <button type="button" className="cap-button" onClick={() => { void dismissUnmanaged(hint) }}>{t('unmanagedDismiss')}</button>
+          </span>
+        </div>
+      )) : undefined}
       <div className="cap-body">
         {state.phase === 'loading' ? <div className="cap-message">…</div> : null}
         {state.phase === 'error' ? (
@@ -407,7 +535,7 @@ function McpList({ t, rows, profileName, projectTitle, projectRoot, actions, run
   ))}</>
 }
 
-function McpCard({ t, row, projectRoot, actions, runAction, onNotice, onOpen }: {
+export function McpCard({ t, row, projectRoot, actions, runAction, onNotice, onOpen }: {
   t: Translate
   row: McpServerEntry
   projectRoot: string | undefined
@@ -417,8 +545,9 @@ function McpCard({ t, row, projectRoot, actions, runAction, onNotice, onOpen }: 
   onOpen(entry: McpServerEntry): void
 }): ReactNode {
   const statusTone = row.status === 'connected' ? 'success'
-    : row.status === 'connecting' ? 'info'
-      : row.status === 'failed' ? 'danger' : 'neutral'
+    : row.status === 'connecting' || row.status === 'reconnecting' ? 'info'
+      : row.status === 'failed' ? 'danger'
+        : row.status === 'authorization' || row.status === 'credentials' ? 'warning' : 'neutral'
   const statusText = row.status === 'connected'
     ? row.toolCount === undefined ? t('statusConnected')
       : `${t('statusConnected')} · ${t('toolsCount', { count: String(row.toolCount) })}`
@@ -460,6 +589,14 @@ function McpCard({ t, row, projectRoot, actions, runAction, onNotice, onOpen }: 
           />
           <div className="cap-cardEnd">
             <button type="button" className="cap-button" onClick={() => { onOpen(row) }}>{t('edit')}</button>
+            {row.managed ? (
+              <button type="button" className="cap-button" title={t('openConfigFolderTitle')} onClick={() => {
+                void actions.revealMcpDir(row.scope === 'project' ? 'project' : row.scope as 'global' | 'profile', projectRoot).then(
+                  result => { onNotice(t('openConfigFolderOpened', { dir: result.dir })) },
+                  (error: unknown) => { onNotice(`${t('actionFailed')}: ${error instanceof Error ? error.message : String(error)}`) },
+                )
+              }}>▸ {t('openFolder')}</button>
+            ) : undefined}
             <button type="button" className="cap-button" aria-label={t('exportMcpButton')}
               onClick={() => {
                 void actions.exportMcp(projectRoot, row.serverName).then(result => {
@@ -512,7 +649,7 @@ function SkillList({ t, rows, actions, runAction, onNotice, onOpen }: {
   ))}</>
 }
 
-function SkillCard({ t, row, actions, runAction, onNotice, onOpen }: {
+export function SkillCard({ t, row, actions, runAction, onNotice, onOpen }: {
   t: Translate
   row: SkillEntry
   actions: CapabilitiesActions

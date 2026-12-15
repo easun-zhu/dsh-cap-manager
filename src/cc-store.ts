@@ -11,14 +11,14 @@
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Context, Fiber } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import { convertMcpImport } from './import-mcp.ts'
 import { viewConfig } from './config-view.ts'
 import { parseSkillText } from './skills-store.ts'
-import { collectToolCounts, fiberFacts, resolveStatus, type FiberLike } from './status-tracker.ts'
+import { ServerMounts, collectToolCounts, resolveStatus, rowError, type ServerMount } from './status-tracker.ts'
 import type { MarketEntry } from './cc-market.ts'
 import type { McpConfigView, McpStatus } from './types.ts'
 
@@ -55,6 +55,11 @@ interface Manifest {
   description?: string
   author?: { name?: string }
   homepage?: string
+  /**
+   * Servers declared for this plugin: plugin.json's inline `mcpServers`
+   * merged with the plugin-root `.mcp.json` (Claude Code reads both; a
+   * same-name server takes the `.mcp.json` entry).
+   */
   mcpServers?: Record<string, unknown>
 }
 
@@ -70,7 +75,7 @@ export interface InstallOutcome {
 }
 
 interface MountedServer {
-  readonly fiber: Fiber
+  readonly mount: ServerMount
   readonly configKey: string
 }
 
@@ -107,7 +112,8 @@ export interface CcStoreOptions {
 
 export class CcPluginStore {
   private registry: Registry = { format: 1, plugins: [] }
-  private readonly invalidate: (() => void) | undefined
+  private invalidate: (() => void) | undefined
+  private readonly mounter: ServerMounts
   private readonly mounts = new Map<string, Map<string, MountedServer>>()
   private readonly mountErrors = new Map<string, string>()
   private serial = Promise.resolve()
@@ -117,20 +123,20 @@ export class CcPluginStore {
 
   constructor(ctx: Context, market: CcPluginStore['market'], options: CcStoreOptions) {
     this.ctx = ctx
+    this.mounter = new ServerMounts(ctx, McpClient)
     this.market = market
     this.options = options
-    const registry = (this.ctx.get('skills') as SkillsRegistryLike | undefined) ?? undefined
-    let invalidate: (() => void) | undefined
-    if (registry !== undefined) {
-      const dispose = registry.registerProvider(control => {
-        invalidate = () => control.invalidate()
+    // Wait for `skills` instead of reading it once: the providing fiber may
+    // still be loading when this row activates, and ctx.get() only returns an
+    // ACTIVE service. Cordis runs the callback once `skills` is available and
+    // again if the registry is re-provided; the effect unregisters the old one.
+    ctx.inject(['skills'], (scoped: Context) => {
+      const registry = scoped.get('skills') as SkillsRegistryLike
+      scoped.effect(() => registry.registerProvider(control => {
+        this.invalidate = () => control.invalidate()
         return new CcSkillProvider(this)
-      })
-      this.ctx.effect(() => dispose)
-    } else {
-      this.ctx.logger.warn('cap-manager: ctx.skills is unavailable; Claude Code plugin skills will not register')
-    }
-    this.invalidate = invalidate
+      }), 'cap-manager: cc skill provider')
+    })
     void this.load().then(() => this.refreshMounts())
   }
 
@@ -165,9 +171,10 @@ export class CcPluginStore {
         }
         continue
       }
-      const facts = fiberFacts(entry.fiber as unknown as FiberLike, counts?.get(serverName))
+      const facts = entry.mount.facts(counts?.get(serverName))
       const status = resolveStatus(true, facts)
-      view[serverName] = { status, toolCount: facts.toolCount, ...(facts.fiberError !== undefined ? { error: facts.fiberError } : {}) }
+      const diagnostic = rowError(facts)
+      view[serverName] = { status, toolCount: facts.toolCount, ...(diagnostic !== undefined ? { error: diagnostic } : {}) }
     }
     return view
   }
@@ -323,7 +330,7 @@ export class CcPluginStore {
 
   async close(): Promise<void> {
     for (const mounted of this.mounts.values()) {
-      await Promise.allSettled([...mounted.values()].map(entry => entry.fiber.dispose()))
+      await Promise.allSettled([...mounted.values()].map(entry => entry.mount.dispose()))
       mounted.clear()
     }
     this.mounts.clear()
@@ -337,6 +344,32 @@ export class CcPluginStore {
     } catch {
       /* absent registry starts empty */
     }
+    await this.healServerNames()
+  }
+
+  /**
+   * Fill in serverNames that the install-time manifest read missed — plugins
+   * whose servers live in a plugin-root `.mcp.json` rather than plugin.json
+   * (context7, playwright, …) recorded none before `.mcp.json` was read.
+   * Names are only added, never removed, so a conflict decision the user
+   * already saw stays put; the registry is persisted once when anything changed.
+   */
+  private async healServerNames(): Promise<void> {
+    const reserved = this.options.reservedNames()
+    const taken = new Set<string>(this.registry.plugins.flatMap(plugin => plugin.serverNames))
+    const plugins = [...this.registry.plugins]
+    let changed = false
+    for (const [index, plugin] of plugins.entries()) {
+      const declared = convertServers(await readManifestOf(this.options.baseDir, plugin), []).map(config => config.serverName)
+      const added = declared.filter(name => !taken.has(name) && !reserved.includes(name))
+      if (added.length === 0) continue
+      for (const name of added) taken.add(name)
+      plugins[index] = { ...plugin, serverNames: [...plugin.serverNames, ...added] }
+      changed = true
+    }
+    if (!changed) return
+    this.registry = { format: 1, plugins }
+    await this.persist()
   }
 
   /** Serialize store mutations; the resolved registry matches the disk. */
@@ -413,7 +446,7 @@ export class CcPluginStore {
         const config = next?.get(serverName)
         if (config === undefined || config.key !== entry.configKey) {
           mounted.delete(serverName)
-          await entry.fiber.dispose().catch(() => undefined)
+          await entry.mount.dispose().catch(() => undefined)
         }
       }
       if (next === undefined || next.size === 0) this.mounts.delete(pluginName)
@@ -439,8 +472,8 @@ export class CcPluginStore {
         taken.add(serverName)
         try {
           const parsed = McpClient.Config(config.plain as Parameters<typeof McpClient.Config>[0])
-          const fiber = this.ctx.plugin(McpClient, parsed)
-          mounted.set(serverName, { fiber, configKey: config.key })
+          const mount = this.mounter.mount(parsed, this.options.onChanged, this.options.onChanged)
+          mounted.set(serverName, { mount, configKey: config.key })
         } catch (error) {
           this.mountErrors.set(`${pluginName}/${serverName}`, `invalid config: ${error instanceof Error ? error.message : String(error)}`)
           this.ctx.logger.warn(`cap-manager: mounting plugin server ${pluginName}/${serverName} failed: ${String(error)}`)
@@ -550,12 +583,37 @@ class CcSkillProvider implements SkillProviderLike {
   }
 }
 
-/** Read the manifest out of a downloaded file set. */
+/**
+ * Server map of one plugin-root `.mcp.json`: the `mcpServers` wrapper, or the
+ * bare name → config map some official plugins ship (external_plugins/playwright).
+ * Undefined when the text is not JSON or neither shape.
+ */
+function mcpServersOfDotMcp(text: string): Record<string, unknown> | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(parsed)) return undefined
+  if (isRecord(parsed.mcpServers)) return parsed.mcpServers
+  return Object.values(parsed).every(isRecord) ? parsed : undefined
+}
+
+/** plugin.json merged with its `.mcp.json`; a same-name server takes the `.mcp.json` entry. */
+function withDotMcp(manifest: Manifest, dotMcp: Record<string, unknown> | undefined): Manifest {
+  if (dotMcp === undefined || Object.keys(dotMcp).length === 0) return manifest
+  return { ...manifest, mcpServers: { ...manifest.mcpServers, ...dotMcp } }
+}
+
+/** Read the manifest (plugin.json + .mcp.json) out of a downloaded file set. */
 function readManifest(files: ReadonlyMap<string, Buffer>): Manifest | undefined {
   const bytes = files.get('.claude-plugin/plugin.json') ?? files.get('plugin.json')
   if (bytes === undefined) return undefined
   try {
-    return JSON.parse(bytes.toString('utf8')) as Manifest
+    const manifest = JSON.parse(bytes.toString('utf8')) as Manifest
+    const dotMcp = files.get('.mcp.json')
+    return withDotMcp(manifest, dotMcp === undefined ? undefined : mcpServersOfDotMcp(dotMcp.toString('utf8')))
   } catch {
     return undefined
   }
@@ -563,16 +621,23 @@ function readManifest(files: ReadonlyMap<string, Buffer>): Manifest | undefined 
 
 async function readManifestOf(baseDir: string, plugin: InstalledPlugin): Promise<Manifest> {
   const root = join(baseDir, 'store', plugin.name, plugin.version)
+  let manifest: Manifest = {}
   for (const candidate of ['.claude-plugin/plugin.json', 'plugin.json']) {
     const text = await readFile(join(root, candidate), 'utf8').catch(() => undefined)
     if (text === undefined) continue
     try {
-      return JSON.parse(text) as Manifest
+      manifest = JSON.parse(text) as Manifest
+      break
     } catch {
       /* try the next location */
     }
   }
-  return {}
+  const dotMcp = await readFile(join(root, '.mcp.json'), 'utf8').then(mcpServersOfDotMcp, () => undefined)
+  return withDotMcp(manifest, dotMcp)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 interface ConvertedServer {

@@ -23,14 +23,34 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'cap/cc-network': {}
     /** A Claude Code plugin payload is unusable (no manifest, bad paths) (M6). */
     'cap/cc-invalid-source': {}
+    /** This Host desktop cannot hand paths to a native application or file manager. */
+    'cap/unsupported': {}
   }
 }
 
 /** Where one MCP server row lives. `plugin` rows are mounted by an installed Claude Code plugin, not persisted by this plugin. */
 export type McpScope = 'global' | 'profile' | 'preset' | 'project' | 'plugin'
 
+/** Request of `capabilityManager/revealMcpDir`: the directory holding one file-backed MCP layer's config. */
+export interface RevealMcpDirRequest {
+  readonly scope: 'global' | 'profile' | 'project'
+  readonly projectRoot?: string
+}
+
+/** Request of `capabilityManager/revealSkillDir`: one skills root (project dirs need the project root). */
+export interface RevealSkillDirRequest {
+  readonly scopeDir: WriteSkillRequest['scopeDir']
+  readonly projectRoot?: string
+}
+
+/** Reply of `revealMcpDir` / `revealSkillDir`: the directory shown in the file manager. */
+export interface RevealedDirResult {
+  readonly dir: string
+}
+
 /** Connection state derived from the loader fiber and the tools registry. */
-export type McpStatus = 'connected' | 'connecting' | 'failed' | 'stopped' | 'disabled'
+/** Live status of one MCP row. `reconnecting` / `authorization` / `credentials` come from the 0.3.0 connection status of plugin-mounted rows. */
+export type McpStatus = 'connected' | 'connecting' | 'reconnecting' | 'failed' | 'stopped' | 'disabled' | 'authorization' | 'credentials'
 
 /**
  * Server config as carried over the wire. Secret-looking `env`/`headers` keys
@@ -228,6 +248,25 @@ export interface CapabilityListResult {
   readonly skills: readonly SkillEntry[]
   /** Present when the request named a project root. */
   readonly project?: ProjectSummary
+  /** mcpServers documents dsh never reads that still hold servers no row owns; absent when none. */
+  readonly unmanagedMcp?: readonly UnmanagedMcp[]
+}
+
+/**
+ * An mcpServers document dsh never reads, found where a Claude Code user would
+ * expect it to count: `$DSH_HOME/mcp.json` or the selected project's `.mcp.json`.
+ */
+export interface UnmanagedMcp {
+  readonly layer: 'home' | 'project'
+  readonly file: string
+  /** Server names no mounted row owns; a document with none never surfaces. */
+  readonly serverNames: readonly string[]
+}
+
+/** Reply of `capabilityManager/importUnmanagedMcp`. */
+export interface ImportUnmanagedResult {
+  readonly imported: readonly string[]
+  readonly skipped: readonly { readonly serverName: string; readonly reason: string }[]
 }
 
 // ---- import / export / trash (DESIGN.md §7, §10) ----

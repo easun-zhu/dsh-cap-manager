@@ -16,6 +16,8 @@ import { readFileSync } from 'node:fs'
 import esbuild from 'esbuild'
 
 const PKG = 'dsh-cap-manager'
+/** Shown in the panel toolbar so the running build is identifiable at a glance. */
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 /** Platform-shared modules served from the boot seed table — never bundled. */
 const EXTERNAL = ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives']
@@ -28,6 +30,7 @@ await esbuild.build({
   platform: 'browser',
   target: 'es2022',
   minify: true,
+  define: { __CAP_VERSION__: JSON.stringify(VERSION) },
   external: EXTERNAL,
   banner: {
     js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PKG)}, factory: (require) => {\nvar module = { exports: {} }; var exports = module.exports;`,

@@ -7,10 +7,10 @@
 | 插件包名 | `dsh-cap-manager`（备选：`dsh-mcp-skill-manager`，搜索发现性更好） |
 | UI 名称 | MCP & Skills（侧边栏独立面板） |
 | 形态 | 标准 dsh dual-half bundle（宿主半 + 浏览器半） |
-| 目标版本 | **最低支持 0.2.1**：`>=0.2.1-rc.2`（覆盖 0.2.1 全线 rc 与 0.2.2-alpha；更旧版本一概不支持） |
+| 目标版本 | **最低支持 0.2.1**：`>=0.2.1-rc.2`（覆盖 0.2.1 全线 rc、0.2.2-alpha 与 0.3.0-rc；更旧版本一概不支持） |
 | 仓库 | 本目录（`dsh-pm`），MIT |
 
-> **版本策略**：下限 `0.2.1-rc.2`（npm `latest` tag 所在，也是 0.2.1 线的最早可装版），向上兼容 `next`(0.2.1-rc.4) 与 `alpha`(0.2.2-alpha.2)。**不设多版本兼容矩阵**，只在两端验证：最低 rc.2 与最新 alpha。已核实 `0.2.1-rc.2 → 0.2.1-rc.4 → master(0.2.2-alpha.2)` 区间内我方全部 API 触点的漂移：
+> **版本策略**：下限 `0.2.1-rc.2`（npm `latest` tag 所在，也是 0.2.1 线的最早可装版），向上兼容 `next`(0.2.1-rc.4) 与 `alpha`(0.2.2-alpha.2)。**不设多版本兼容矩阵**，只在两端验证：最低 rc.2 与最新 alpha。已核实 `0.2.1-rc.2 → 0.2.1-rc.4 → master(0.2.2-alpha.2) → 0.3.0-rc.2` 区间内我方全部 API 触点的漂移：
 >
 > | 触点 | 漂移 | 结论 |
 > |---|---|---|
@@ -19,6 +19,10 @@
 > | config-editor / hmr | ±5 / ±8 行注释级 | ✅ 稳定 |
 > | skill / skill-filesystem | skill 零变化；filesystem 15 行微调 | ✅ 稳定 |
 > | client bundle 契约 | 仅**新增**可选 `require.asset()`（0.2.2-alpha 起，默认直通） | ✅ 增量兼容 |
+> | core/tools 工具枚举 | 0.3.0-rc.2 将 `ToolsService.definitions(scope?)` **改名**为 `getAll(scope?)`；语义同义（省略 scope 读 unscoped root）；`status-tracker.ts` 适配层两者兼收 | ✅ 已兼容（2026-12-15 对桌面端安装包 asar 内的 `dsh-tools@0.3.0-rc.2` 实测） |
+> | 内置 connectors 管理器 | 0.3.0 新增第一方 MCP 管理器（`client-ui-connectors`），与本插件写同一批 `dsh-mcp-client` 行，且带本编辑器不建模的 `oauth` 等字段；`storedPayload` 同 transport 保存时保留非编辑器键（§7.1） | ✅ 已兼容（互见互操作，不再剥字段） |
+> | skill registry 加载顺序 | 0.3.0 加载器并行就绪；`ctx.get()` 默认 `strict=true`，provider fiber 未 ACTIVE 时返回 `undefined`；CC 技能 provider 改经 `ctx.inject(['skills'])` 等待就绪 | ✅ 已加固 |
+> | 连接状态可观测性 | mcp-client `failOnStartupError` 默认 false：启动失败也不抛，fiber 照样 ACTIVE、0 工具，内部却已 `reconnecting`→`failed`，状态只在模块私有的 `McpStatusCell`（WeakMap）里；0.3.0 公开 `McpClientHost.mount()` 返回 `ready → McpConnectionStatusHandle`。插件自挂载的行（CC 行、项目行）改经 `ServerMounts` 走该路径，`resolveStatus` 优先采用连接状态（新增 `reconnecting`/`authorization`/`credentials`），0.2.x 退回裸 fiber；loader 行仍只有 fiber + 工具计数（无公开入口，靠“测试”按钮诊断） | ✅ 已修复（真实 cordis + mcp-client 仿真：401 → reconnecting ×n → failed 全程可见） |
 >
 > 上游后续 release 若破坏兼容，直接升 `engines.dsh` 下限，不写版本分支。
 
@@ -126,7 +130,7 @@
 | 信号 | 来源 | 推导 |
 |---|---|---|
 | fiber 状态 | `ctx.on('internal/status', (fiber, old) => ...)`，`FiberState = PENDING/LOADING/ACTIVE/FAILED/DISPOSED/UNLOADING`（`vendor/cordis/src/events.ts:329-334`） | ACTIVE=已连接（apply 会 await 初始连接 ready）；FAILED=失败（取 `fiber.error` 展示）；LOADING=连接中 |
-| 工具表 | `ctx.tools.definitions()` 按 `mcp__<server>__` 前缀计数 + `ctx.on('tools/change')`（`packages/core/tools/src/events.ts:56`） | 工具数；归零且非 disabled ≈ 重连耗尽 |
+| 工具表 | `ctx.tools.getAll()`（0.3.0-rc 前 `definitions()`）按 `mcp__<server>__` 前缀计数 + `ctx.on('tools/change')`（`packages/core/tools/src/events.ts:56`） | 工具数；归零且非 disabled ≈ 重连耗尽 |
 | 行数据 | `ctx.pluginManager.listPlugins()` + `readProfilePatches('dsh', profile)` 组合 | enabled、配置、来源层 |
 
 最终状态机：`disabled` → **已停用**；否则 fiber ACTIVE → **已连接(±N 工具)**；LOADING/PENDING → **连接中**；FAILED → **失败**；工具数 0 且无 fiber → **已断开**。
@@ -417,6 +421,12 @@ stdio 子进程环境沿用上游脱敏规则（`/KEY|PASSWORD|SECRET|TOKEN/i` �
 3. **预览差异表**（新增 n / 覆盖 n / 跳过 n + 每行 diff）确认后才逐条执行（复用 `writeMcp` 校验，天然原子+回滚）。
 
 **M4 实现注记**：JSONC 容错（`//`/`/*…*/` 注释 + 尾逗号，字符串内内容不动 — 状态机剥除，VS Code `mcp.json` 直接可导）；顶层 `inputs` 数组的 `promptString` 元数据（description/password）并入 `${input:}` 表单；嵌入型引用转反引号模板（`` !!js `Bearer ${process.env.TOKEN}` ``），**与 `${input:}` 混用时保留字面量 + 警告**（避免 mount 期求值踩到未替换占位）；apply 前逐条替换占位值，缺值条目阻止导入；`streamable-http` 的 `url` 校验放宽接受 `!!js ` 表达式（挂载侧 `evaluateConfig` 本就支持）。
+
+**1.3.0 未托管文档检测**：dsh 只从 loader 行挂载 MCP，**不读取** `$DSH_HOME/mcp.json` 与项目 `.mcp.json`——Claude Code 用户把服务器放这里会静默失效。`list()` 顺带扫这两处（`src/unmanaged-mcp.ts` 纯函数），只报**尚无任何行占用**的 serverName，MCP 页顶部出横幅：「导入到 Profile」（home 文件）/「导入到项目」（项目文件，复用 `writeMcp` 逐条校验，撞名/转换失败逐条回报）或「忽略此文件」（按**文件内容哈希**记入 `~/.dsh/cap-manager/dismissed-mcp.json`，文件一改即重现）。导入后文件里剩余的条目下次 `list()` 重新判定。
+
+**1.3.0 配置与技能定位**：每个有文件的层恰好一个文件（全局/Profile 的 `cordis.patch.yml`、项目的 `.dsh/mcp.yml`）。MCP 页工具栏的「▸ 打开配置文件夹 ▾」菜单（选中项目时含项目项）与可管理行上的「▸ 打开文件夹」都经 `revealMcpDir` 用 `@deepseek-ai/dsh-native-command` 的 `openNativePath(dir)` 在文件管理器中打开**该目录本身**（= 双击目录：Windows `explorer.exe <dir>`、macOS `open <dir>`、Linux `xdg-open`）。不能用 `revealNativePath`：它对目录是“在父目录里选中”（`explorer /select,`、`open -R`），不是打开目录。文件不存在时先写入带示例注释的骨架（`src/layer-files.ts`，patch 为 `[]` 序列、项目为 `mcpServers: {}`），已存在的文件一律不动，所以打开的目录里一定能看到配置文件。手动修改由 dsh-hmr（patch）/ ProjectMounter 的 watcher（项目）实时拾取，UI 下次刷新即反映。技能页工具栏的「▸ 打开技能文件夹 ▾」按作用域列四个技能根（选中项目时含项目 `.dsh/skills`、`.agents/skills`；始终有用户 `~/.dsh/skills`、`~/.agents/skills`），经 `revealSkillDir` 打开，目录不存在时先 `mkdir -p`（空目录无副作用，用户可直接往里放技能）——不再提供单个技能的打开文件夹按钮（用户要的是作用域级）。按钮不能只挂在卡片上：CC 插件行是只读的，一个只有插件行的用户会一个按钮都看不到。无桌面（Web 远程宿主等）时 `canOpenNativePath()` 为 false → `cap/unsupported`。（曾短暂实现过“选择打开方式”子菜单：`nativeFileApplications` 列出注册的处理程序、`openNativeFileApplication` 启动；Windows 上每次要编译 C# 助手约 3–4 秒，且 Shell API 只认反斜杠路径，按用户要求移除。）
+
+**1.3.0 与 connectors 管理器共存**：dsh 0.3.0 内置的 `client-ui-connectors` 也写 `@deepseek-ai/dsh-mcp-client` 行（id `mcp-server-<name>`，本插件为 `mcp-<name>`）。读取按 `name` + config `serverName` 识别，与 id 无关，故两边互见互操作；但其表单字段含本编辑器不建模的 `oauth` 及 mcp-client 的 `reconnect`/`toolLoading`/`startupTimeoutMs`/`expandTemplates` 等，**`storedPayload` 在同 transport 保存时原样保留这些键**（仅编辑器自有的 10 个键以视图为准），切换 transport 才整体重建——否则在插件里点一次保存就会把 OAuth 配置剥掉。
 
 ### 7.2 预置模板（新增对话框一键填充）
 
@@ -738,7 +748,7 @@ await esbuild.build({
 | 工具名 | `mcp__<serverName>__<tool>` | `packages/mcp/mcp-client/src/tools.ts:82` |
 | fiber 状态事件 | `'internal/status'(fiber, old)` | `vendor/cordis/src/events.ts:329-334` |
 | 工具变更事件 | `'tools/change'` | `packages/core/tools/src/events.ts:56` |
-| 工具枚举 | `ctx.tools.definitions(scope?)` | `packages/core/tools/src/index.ts:305` |
+| 工具枚举 | `ctx.tools.getAll(scope?)`（0.3.0-rc 起由 `definitions(scope?)` 改名；适配层两者兼收） | `packages/core/tools/src/index.ts:387` |
 | 热重载串行 | `ctx.hmr.runExclusive(fn)` | `packages/boot/hmr/src/index.ts` |
 | patch 重算 | `reconcileProfilePatches(ctx, patches, bin, requiredIds)` | `packages/boot/app-boot/src/index.ts:320-324` |
 | 写入范本（六步） | ConfigEditor.edit | `packages/boot/config-editor/src/index.ts:78-152` |

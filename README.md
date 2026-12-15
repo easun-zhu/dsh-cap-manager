@@ -6,7 +6,7 @@
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web UI.**
 
 [![npm](https://img.shields.io/npm/v/dsh-cap-manager?logo=npm&color=cb3837)](https://www.npmjs.com/package/dsh-cap-manager)
-![version](https://img.shields.io/badge/version-1.2.0-4D6BFE)
+![version](https://img.shields.io/badge/version-1.3.0-4D6BFE)
 ![dsh](https://img.shields.io/badge/DeepSeek%20Harness-%3E%3D%200.2.1--rc.2-4D6BFE)
 ![market](https://img.shields.io/badge/claude--plugins--official-315%2B-8A5BE8)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -31,8 +31,11 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plug
   skills light up through a native skill provider; plugin `mcpServers` mount as live
   MCP connections.
 
-Full design & compatibility notes: [DESIGN.md](./DESIGN.md). Current release: **v1.2.0**
-(MCP servers mounted by Claude Code plugins join the MCP tab as read-only rows).
+Full design & compatibility notes: [DESIGN.md](./DESIGN.md). Current release: **v1.3.0**
+(Claude Code plugins' `.mcp.json` servers now mount — both the wrapped and the bare layout — and existing
+installs self-heal; tool counts follow dsh 0.3.0-rc's renamed listing API; saving a row keeps the fields the
+connectors manager writes (`oauth`, `reconnect`, …); `~/.dsh/mcp.json` and a project's `.mcp.json`, which dsh
+never reads, surface with a one-click import).
 
 ## 🖼️ Screenshots
 
@@ -72,15 +75,15 @@ dsh plugin --profile web add dsh-cap-manager
 ```
 
 > If pnpm's release cooldown refuses the fresh release, pin the version explicitly:
-> `dsh plugin --profile web add dsh-cap-manager@1.2.0`.
+> `dsh plugin --profile web add dsh-cap-manager@1.3.0`.
 
 Or install a Release tarball (works the same, no npm involved):
 
 ```sh
 # Web UI
-dsh plugin --profile web add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.2.0/dsh-cap-manager-1.2.0.tgz
+dsh plugin --profile web add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.3.0/dsh-cap-manager-1.3.0.tgz
 # Desktop client
-dsh plugin --profile desktop add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.2.0/dsh-cap-manager-1.2.0.tgz
+dsh plugin --profile desktop add https://github.com/easun-zhu/dsh-cap-manager/releases/download/v1.3.0/dsh-cap-manager-1.3.0.tgz
 ```
 
 Replace `web` / `desktop` with your own profile name, restart dsh, then open
